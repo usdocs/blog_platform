@@ -1,0 +1,40 @@
+# Все настройки берутся из файла `.env` (или переменных окружения хоста).
+# Значений по умолчанию здесь нет: если обязательная переменная не задана,
+# docker compose завершится с ошибкой — конфигурация обязателена.
+#
+# Обязательные переменные в `.env`:
+#   POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, POSTGRES_PORT (для БД),
+#   APP_PORT (наружный порт приложения), JWT_SECRET_KEY.
+
+services:
+  db:
+    image: postgres:16-alpine
+    env_file:
+      - .env
+    ports:
+      - "${POSTGRES_PORT:?POSTGRES_PORT not set}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:?} -d $${POSTGRES_DB:?}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      # Адрес БД внутри docker-сети переопределяет POSTGRES_HOST из `.env`,
+      # чтобы приложение обращалось к сервису `db`, а не к localhost.
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+    ports:
+      - "${APP_PORT:?APP_PORT not set}:8000"
+
+volumes:
+  pgdata:

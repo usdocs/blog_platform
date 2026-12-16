@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+*.so
+
+# Переменные окружения (не хранить секреты в репозитории)
+.env
+
+# Тесты и покрытие
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# БД и кэши
+*.db
+*.sqlite3
+
+# IDE
+.idea/
+.vscode/
