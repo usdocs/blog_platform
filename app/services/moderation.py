@@ -43,12 +43,16 @@ _VALID_AGE_RATINGS: frozenset[int] = frozenset({0, 6, 12, 16, 18})
 # условие режима ``json_object`` у OpenAI-совместимых провайдеров.
 _LLM_SYSTEM_PROMPT = (
     'Ты — модератор блога. Определи по тексту две характеристики и верни '
-    'строго один JSON-объект без пояснений и без текста вне него: '
+    'строго один JSON-объект без пояснений и без текста вне него, '
+    'обязательно с обоими полями: '
     '{"sentiment": "positive|neutral|negative", "age_rating": 0|6|12|16|18}. '
     'sentiment — эмоциональная тональность текста. '
     'age_rating — минимальный допустимый возраст: 0 — без ограничений, '
     '6 — мистика/страшное, 12 — оружие/драки, 16 — насилие/кровь/алкоголь, '
-    '18 — наркотики/секс/азартные игры.'
+    '18 — наркотики/секс/азартные игры. '
+    'Если текста мало или признаков нет, всё равно верни оба поля со '
+    'значениями по умолчанию: '
+    '{"sentiment": "neutral", "age_rating": 0}.'
 )
 
 # --- Параметры обращения к внешней LLM (не магические числа в коде) ---
@@ -57,6 +61,9 @@ _LLM_TIMEOUT_SECONDS = 30.0
 # Ограничение длины ответа модели в токенах. JSON с тональностью и возрастом
 # занимает меньше 50 токенов, 150 — с запасом на пояснения модели.
 _LLM_MAX_TOKENS = 150
+# Температура 0 делает ответ детерминированным: задача классификации, где
+# одна и та же статья должна получать одну и ту же пару значений.
+_LLM_TEMPERATURE = 0.0
 # За сколько секунд до истечения access-токена запрашивать новый, чтобы не
 # использовать уже почти протухший токен в «приграничных» запросах.
 _TOKEN_REFRESH_MARGIN_SECONDS = 60
@@ -81,12 +88,13 @@ def _normalize_sentiment(label: object) -> Sentiment:
     return _SENTIMENT_LABELS.get(str(label).upper(), Sentiment.neutral)
 
 
-def _normalize_age_rating(value: object) -> int | None:
-    '''Приводит возраст из ответа модели к допустимому значению или ``None``.
+def _normalize_age_rating(value: object) -> int:
+    '''Приводит возраст из ответа модели к допустимому значению.
 
-    Если модель вернула число вне набора {0, 6, 12, 16, 18} или не число —
-    возвращается ``None``, и вызывающий код вернёт ошибку некорректного
-    ответа модели.
+    Вне набора {0, 6, 12, 16, 18} и нечисловые значения (в том числе
+    отсутствующее поле) дают 0 — «без ограничений»: при пустом объекте
+    модели это единственное безопасное значение, которое не выставляет
+    статье произвольный возрастной ценз.
     '''
     try:
         # ``value`` — неструктурированные данные из JSON-ответа модели
@@ -94,16 +102,18 @@ def _normalize_age_rating(value: object) -> int | None:
         rating = int(value)  # type: ignore[call-overload]
 
     except (TypeError, ValueError):
-        return None
+        return 0
 
-    return rating if rating in _VALID_AGE_RATINGS else None
+    return rating if rating in _VALID_AGE_RATINGS else 0
 
 
 def _extract_json(text: str) -> dict[str, object]:
     '''Извлекает JSON-объект из ответа модели.
 
     Модель может обернуть JSON в markdown-блок (`````json ... ``` ``) или
-    добавить пояснения. Функция вырезает первый ``{...}`` и парсит его.
+    добавить пояснения. Функция вырезает первый ``{...}`` и парсит его;
+    отсутствие объекта — ошибка ответа, которую вызывающий код переводит
+    в ``BadGatewayError``.
     '''
     stripped = text.strip()
     # Снимаем markdown-обёртку, если модель вернула код-блок.
@@ -233,6 +243,7 @@ class ModerationService:
                 {'role': 'user', 'content': text},
             ],
             'max_tokens': _LLM_MAX_TOKENS,
+            'temperature': _LLM_TEMPERATURE,
         }
 
         async with httpx.AsyncClient(
@@ -245,13 +256,11 @@ class ModerationService:
         content = data['choices'][0]['message']['content']
 
         parsed = _extract_json(content)
-        sentiment = _normalize_sentiment(parsed.get('sentiment'))
-        age_rating = _normalize_age_rating(parsed.get('age_rating'))
-        if age_rating is None:
-            # Модель вернула некорректный возраст — считаем ответ ошибочным.
-            raise ValueError('Модель вернула некорректный возраст')
 
-        return ModerationResult(sentiment=sentiment, age_rating=age_rating)
+        return ModerationResult(
+            sentiment=_normalize_sentiment(parsed.get('sentiment')),
+            age_rating=_normalize_age_rating(parsed.get('age_rating')),
+        )
 
 
 @cache

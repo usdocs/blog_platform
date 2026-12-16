@@ -46,11 +46,11 @@ class TestNormalizers:
         assert _normalize_age_rating('18') == 18
 
     def test_normalize_age_rating_invalid(self):
-        '''Недопустимые или нечисловые значения дают None.'''
-        assert _normalize_age_rating(3) is None
-        assert _normalize_age_rating(21) is None
-        assert _normalize_age_rating('много') is None
-        assert _normalize_age_rating(None) is None
+        '''Недопустимые или нечисловые значения дают 0 без ограничений.'''
+        assert _normalize_age_rating(3) == 0
+        assert _normalize_age_rating(21) == 0
+        assert _normalize_age_rating('много') == 0
+        assert _normalize_age_rating(None) == 0
 
     def test_extract_json_plain(self):
         '''Чистый JSON-объект парсится напрямую.'''
@@ -210,10 +210,10 @@ class TestLlmBearerPath:
         assert result.sentiment == Sentiment.negative
         assert result.age_rating == 12
 
-    async def test_analyze_via_llm_invalid_age_raises(
+    async def test_analyze_via_llm_invalid_age_falls_back_to_zero(
         self, service, monkeypatch
     ):
-        '''Некорректный возраст из ответа модели вызывает ошибку.'''
+        '''Вне набора возраст получает 0: ценз модели не выставляется.'''
         monkeypatch.setattr(settings, 'llm_api_key', 'fake-key')
         monkeypatch.setattr(settings, 'llm_auth_mode', 'bearer')
 
@@ -248,8 +248,51 @@ class TestLlmBearerPath:
 
         monkeypatch.setattr(httpx, 'AsyncClient', FakeClient)
 
-        with pytest.raises(ValueError):
-            await service._analyze_via_llm('сцена с кровью')
+        result = await service._analyze_via_llm('сцена с кровью')
+        assert result.sentiment == Sentiment.neutral
+        assert result.age_rating == 0
+
+    async def test_analyze_via_llm_empty_object_is_neutral(
+        self, service, monkeypatch
+    ):
+        '''Пустой JSON-объект читается как «нейтрально, без ограничений».
+
+        Так модель отвечает на короткие тексты без признаков: статья не
+        должна падать с 502 из-за неполного ответа.
+        '''
+        monkeypatch.setattr(settings, 'llm_api_key', 'fake-key')
+        monkeypatch.setattr(settings, 'llm_auth_mode', 'bearer')
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    'choices': [{
+                        'message': {'content': '```json\n{}\n```'},
+                    }],
+                }
+
+        class FakeClient:
+
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            async def post(self, *args, **kwargs):
+                return FakeResponse()
+
+        monkeypatch.setattr(httpx, 'AsyncClient', FakeClient)
+
+        result = await service._analyze_via_llm('Текст без признаков.')
+        assert result.sentiment == Sentiment.neutral
+        assert result.age_rating == 0
 
     async def test_analyze_via_llm_unknown_sentiment_is_neutral(
         self, service, monkeypatch,
